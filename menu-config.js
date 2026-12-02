@@ -62,11 +62,6 @@ const MENU_CONFIG = {
       price: "4,00 €"
     },
     {
-      name: "Raf-Kaffee",
-      description: "Espresso mit Sahne und Vanille",
-      price: "3,90 €"
-    },
-    {
       name: "Karamell Latte",
       description: "Latte mit Karamellsirup",
       price: "4,20 €"
