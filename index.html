@@ -40,6 +40,7 @@
   <!-- Первый кадр грузим как можно раньше -->
   <link rel="preload" as="image" type="image/webp" href="webp/frame_000.webp" />
   <link rel="stylesheet" href="fonts/fonts.css">
+  <link rel="stylesheet" href="latte-art.css">
   <style>
     * {
       margin: 0;
@@ -1656,6 +1657,7 @@
     <nav class="desktop-nav">
       <a href="https://maps.app.goo.gl/dYyzjPRoHH8TvMBQA" target="_blank" rel="noopener">📍 Adresse</a>
       <a href="#menu" class="nav-open-coffee-menu">🍦 Menü</a>
+      <a href="#latte-art" class="nav-open-latte">☕ Latte Art</a>
       <a href="https://mamaskaffee.com/collections" target="_blank" rel="noopener">🛒 Online-Shop</a>
       <a href="#rechtliches" class="nav-open-legal">📄 Rechtliches</a>
     </nav>
@@ -1667,6 +1669,7 @@
     <ul>
       <li><a href="https://maps.app.goo.gl/dYyzjPRoHH8TvMBQA" target="_blank" rel="noopener"><span class="icon">📍</span> Adresse</a></li>
       <li><a href="#menu" class="nav-open-coffee-menu"><span class="icon">🍦</span> Menü</a></li>
+      <li><a href="#latte-art" class="nav-open-latte"><span class="icon">☕</span> Latte Art</a></li>
       <li><a href="https://mamaskaffee.com/collections" target="_blank" rel="noopener"><span class="icon">🛒</span> Online-Shop</a></li>
       <li><a href="#rechtliches" class="nav-open-legal"><span class="icon">📄</span> Rechtliches</a></li>
     </ul>
@@ -1781,6 +1784,11 @@
       </div>
 
       <div class="bottom-sheet-content">
+        <!-- ☕ Вход в симулятор Latte Art -->
+        <a href="#latte-art" class="la-menu-card nav-open-latte">
+          <span class="la-menu-card-cup"><svg viewBox="0 0 24 24" fill="none" stroke="#f5ebdc" stroke-width="2" stroke-linecap="round"><path d="M12 20V7"/><path d="M12 16c-3-1-4-3-4-5 2 0 4 1.5 4 3.5 0-2 2-3.5 4-3.5 0 2-1 4-4 5"/><path d="M12 10c-2-.8-2.6-2-2.6-3.4 1.4 0 2.6 1 2.6 2.4 0-1.4 1.2-2.4 2.6-2.4 0 1.4-.6 2.6-2.6 3.4"/></svg></span>
+          <span><b>Mal deinen eigenen Latte Art</b><small>Probier's direkt hier – mit dem Finger gießen</small></span>
+        </a>
         <div id="menuItemsContainer" class="menu-items-container">
           <!-- Позиции меню будут добавлены через JavaScript -->
         </div>
@@ -1829,6 +1837,8 @@
 
 <!-- Lottie размещена на своём сервере (GDPR), облегчённая сборка только для SVG -->
 <script src="js/lottie_light.min.js"></script>
+<!-- ☕ Симулятор Latte Art (питчер у чашки + окно рисования) -->
+<script src="latte-art.js"></script>
 <script>
   const DEBUG = false;
   const log = (...a) => DEBUG && console.log(...a);
@@ -1959,6 +1969,8 @@
   function scheduleTransition(targetIdx, direction) {
     if (pendingTransition) return; // Уже запланирован
     if (isTransitioning) return;
+    // ☕ В первый раз придерживаем полную чашку, чтобы был виден питчер "Latte Art"
+    if (targetIdx === 1 && window.LatteArt && window.LatteArt.holdCoffee()) return;
     pendingTransition = setTimeout(() => {
       pendingTransition = null;
       goToSection(targetIdx, direction);
@@ -2251,6 +2263,7 @@ function onPointerMove(e) {
      // Переход вперёд (кофе → мороженое) при наполнении КОФЕ до полного
     if (st.targetFrame >= s.totalFrames - 1 && window.currentSection === 0) {
       st.targetFrame = s.totalFrames - 1;
+      if (window.LatteArt && window.LatteArt.holdCoffee()) return; // ☕ см. scheduleTransition
       goToSection(1, 'forward');
       return;
     }
@@ -2428,6 +2441,9 @@ if (window.currentSection === 0) {
 
       const frameIdx = Math.round(st.currentFrameFloat);
       drawSection(window.currentSection, frameIdx);
+
+      // ☕ Питчер "Latte Art" рядом с чашкой (показывается, когда кофе налит)
+      if (window.LatteArt) window.LatteArt.onFrame(window.currentSection, frameIdx, isTransitioning);
 
       // Кнопка "Probieren" на последней секции в конце анимации
       if (window.currentSection === SECTIONS.length - 1 && frameIdx >= s.totalFrames - 5) {
