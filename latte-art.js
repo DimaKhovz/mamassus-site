@@ -34,8 +34,9 @@
   const T = {
     A: 1.8, rs: 0.022, push: 0.25, forward: 0.0015, pushAmt: 0.5, rp: 0.045,
     foamRate: 1.2, rf: 0.014,
-    cutTurn: 0, cutLo: 0.85, cutHi: 0.98, cutMin: 0.004, rcut: 0.009, cutRate: 3,
-    cremaT: 0.35, cremaRate: 0.08, rc: 0.05
+    cutTurn: 0, cutLo: 0.85, cutHi: 0.98, cutMin: 0.004, rcut: 0.007, cutRate: 0, pullRate: 3, line: 2.4,
+    cremaT: 0.35, cremaRate: 0.08, rc: 0.05,
+    Q: 0.0003, eps: 0.012, wall: 0.8, Ahigh: 0, fwd: 0.9, wigHz: 3.4, wigAmp: 0.10, damp: 0.9
   };
   function pourModel(inp, fill) {
     const active = inp.pouring && fill < 1;
@@ -51,16 +52,17 @@
     const cut = (T.cutTurn ? 1 - smooth(T.cutLo, T.cutHi, rel) : smooth(T.cutLo, T.cutHi, rel)) * wig;
     // приподнятый питчер в движении «протягивает» тонкую линию сквозь пену
     const pull = smooth(0.25, 0.6, inp.height) * smooth(T.cutMin, T.cutMin * 2.5, speed);
-    const white = surface * (1 - cut), cutAmt = Math.max(surface * cut, pull);
+    const white = surface * (1 - cut * Math.min(1, T.cutRate)), cutAmt = surface * cut * T.cutRate + pull * T.pullRate;
     return {
       active: q > 0, q, x: inp.x, y: inp.y,
-      A: q * T.A * (0.35 + 0.65 * low),    // сила источника (1/кадр); высоко — молоко уходит вглубь
+      A: q * T.A * (0.35 + 0.65 * low),
+      Q: q * T.Q * low,                    // растекание по поверхности от струи (низкий питчер)    // сила источника (1/кадр); высоко — молоко уходит вглубь
       rs: T.rs,                            // радиус источника
       pushX: inp.vx * T.push,              // струю тянет за питчером
       pushY: inp.vy * T.push - T.forward * low, // и немного «от себя» (вверх)
       pushAmt: q * (0.3 + 0.7 * low) * T.pushAmt,
       rp: T.rp,
-      white, cutAmt: cutAmt * T.cutRate, foamRate: q * T.foamRate, rf: T.rf, rcut: T.rcut,
+      white, cutAmt, h: (inp.h || 0) * Math.PI / 8, foamRate: q * T.foamRate, rf: T.rf, rcut: T.rcut,
       cremaT: T.cremaT, cremaRate: q * T.cremaRate, rc: T.rc
     };
   }
@@ -128,21 +130,43 @@
         vec2 v = texture2D(uVel, vUv).xy - 0.5 * vec2(R - L, T - B);
         gl_FragColor = vec4(v * inside(vUv), 0.0, 1.0);
       }`,
+    advectDye: HEAD + `
+      uniform sampler2D uVel, uSrc; uniform vec2 uPt; uniform float uQ, uEps2, uDt, uSimRes, uWall, uFwd;
+      void main() {
+        vec2 v = texture2D(uVel, vUv).xy / uSimRes;
+        // поверхность растекается от струи во все стороны (поток от точечного источника),
+        // у стенки радиальная скорость гаснет — пена там копится
+        vec2 d = vUv - uPt; float dl = max(length(d), 1e-4);
+        // струя бьёт «от себя»: вперёд (к дальнему краю) течёт сильнее, назад — слабее
+        vec2 vs = uQ * d / (dot(d, d) + uEps2) * (1.0 + uFwd * d.y / dl);
+        vec2 c = vUv - 0.5; float r = length(c) / RB; vec2 n = c / max(length(c), 1e-4);
+        vs -= n * max(dot(vs, n), 0.0) * smoothstep(uWall, 1.0, r);
+        gl_FragColor = texture2D(uSrc, vUv - (v + vs) * uDt);
+      }`,
     deposit: HEAD + `
-      uniform sampler2D uDye; uniform vec2 uPt;
-      uniform float uRf2, uWhite, uCut, uRcut2, uFoamRate, uRc2, uCremaT, uCremaRate;
+      uniform sampler2D uDye; uniform vec2 uPt, uPrev;
+      uniform float uRf2, uWhite, uCut, uRcut2, uFoamRate, uRc2, uCremaT, uCremaRate, uH;
       void main() {
         vec4 d = texture2D(uDye, vUv);
         vec2 o = vUv - uPt; float e = dot(o, o);
-        d.r += (1.0 - d.r) * min(1.0, uFoamRate * uWhite * exp(-e / uRf2));
-        d.r -= d.r * min(1.0, uFoamRate * uCut * exp(-e / uRcut2));
+        float w = min(1.0, uFoamRate * uWhite * exp(-e / uRf2));
+        d.r += (1.0 - d.r) * w;
+        // «время» в полувзмахах: из его изолиний потом рисуются линии между листиками
+        // фаза хранится как (cos, sin) — так её можно спокойно интерполировать
+        d.ba = mix(d.ba, vec2(cos(uH), sin(uH)), min(1.0, w * 3.0));
+        // прорезь — вдоль всего отрезка, пройденного за кадр, чтобы линия была сплошной
+        vec2 sg = uPt - uPrev; float tt = clamp(dot(vUv - uPrev, sg) / max(dot(sg, sg), 1e-8), 0.0, 1.0);
+        vec2 os = vUv - uPrev - sg * tt;
+        d.r -= d.r * min(1.0, uFoamRate * uCut * exp(-dot(os, os) / uRcut2));
         d.g += (uCremaT - d.g) * min(1.0, uCremaRate * exp(-e / uRc2));
         gl_FragColor = d;
       }`,
     display: HEAD + `
       uniform sampler2D uDye; uniform vec2 uRes, uCenter; uniform float uRad;
-      uniform vec3 uStream; uniform float uStreamOn;
+      uniform vec3 uStream; uniform float uStreamOn, uLine;
       const float RL = ${RL.toFixed(3)};
+      // разность фаз относительно a0, в (-π, π]
+      float ang(vec2 v, float a0) { float a = atan(v.y, v.x) - a0; return a - 6.2831853 * floor((a + 3.1415927) / 6.2831853); }
       float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
       float noise(vec2 p) {
         vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
@@ -156,6 +180,19 @@
         vec2 suv = 0.5 + q * RL;
         vec4 d = texture2D(uDye, suv);
         float f = d.r, c = d.g;
+        // линии между листиками: изолинии «времени» b на целых полувзмахах
+        float tx = 1.0 / 512.0;
+        float a0 = atan(d.a, d.b);
+        float ax = ang(texture2D(uDye, suv + vec2(tx, 0.0)).ba, a0) - ang(texture2D(uDye, suv - vec2(tx, 0.0)).ba, a0);
+        float ay = ang(texture2D(uDye, suv + vec2(0.0, tx)).ba, a0) - ang(texture2D(uDye, suv - vec2(0.0, tx)).ba, a0);
+        // фаза делает оборот за 8 взмахов; линия — на каждом целом взмахе
+        const float K = 1.2732395;                              // 8 / 2π
+        float g = 0.5 * length(vec2(ax, ay)) * K + 1e-5;        // изменение «номера взмаха» на тексель
+        float hv = a0 * K;
+        float dist = abs(fract(hv + 0.5) - 0.5) / g;            // в текселях до ближайшей линии
+        float lineW = uLine * smoothstep(0.3, 0.1, g);          // где линии слишком густые — не рисуем
+        float ln = (1.0 - smoothstep(lineW * 0.5, lineW * 0.5 + 1.0, dist)) * smoothstep(0.01, 0.05, length(d.ba));
+        f *= 1.0 - ln;
         float n = noise(suv * 34.0) * 0.6 + noise(suv * 90.0) * 0.4 - 0.5;
         // крема: от светлой (молочной) к тёмной, пятнистая, темнее у стенок
         vec3 col = mix(vec3(0.74, 0.53, 0.35), vec3(0.42, 0.21, 0.09), c);
@@ -279,7 +316,7 @@
 
     reset() {
       for (const t of [this.vel.read, this.vel.write, this.p.read, this.p.write, this.div]) this.run('clear', t, { uValue: [0, 0, 0, 1] });
-      for (const t of [this.dye.read, this.dye.write]) this.run('clear', t, { uValue: [0, 1, 0, 1] });
+      for (const t of [this.dye.read, this.dye.write]) this.run('clear', t, { uValue: [0, 1, 0, 0] });
       this.fill = START_FILL;
     }
 
@@ -295,14 +332,15 @@
         });
         this.vel.swap();
       }
-      this.run('advect', this.vel.write, { uVel: this.vel.read, uSrc: this.vel.read, uDt: dt, uSimRes: S, uMask: Math.pow(0.993, dt) });
+      this.run('advect', this.vel.write, { uVel: this.vel.read, uSrc: this.vel.read, uDt: dt, uSimRes: S, uMask: Math.pow(T.damp, dt) });
       this.vel.swap();
 
       // источник в ячейках: интеграл гауссианы / площадь круга = A·rs²/RB²
       const rsC = m.rs * S;
       this.run('divergence', this.div, {
         uVel: this.vel.read, uPt: pt, uR2: m.rs * m.rs,
-        uA: m.active ? m.A : 0, uMean: m.active ? m.A * (rsC * rsC) / (RB * S * RB * S) : 0
+        // на GPU растекание считает поток от источника в advectDye, объёмный источник ослаблен (Ahigh)
+        uA: m.active ? m.A * T.Ahigh : 0, uMean: m.active ? m.A * T.Ahigh * (rsC * rsC) / (RB * S * RB * S) : 0
       });
       for (let i = 0; i < 24; i++) {
         this.run('pressure', this.p.write, { uP: this.p.read, uDiv: this.div });
@@ -311,18 +349,22 @@
       this.run('gradient', this.vel.write, { uP: this.p.read, uVel: this.vel.read });
       this.vel.swap();
 
-      this.run('advect', this.dye.write, { uVel: this.vel.read, uSrc: this.dye.read, uDt: dt, uSimRes: S, uMask: 0 });
+      this.run('advectDye', this.dye.write, {
+        uVel: this.vel.read, uSrc: this.dye.read, uDt: dt, uSimRes: S, uPt: pt,
+        uQ: m.active ? m.Q : 0, uEps2: T.eps * T.eps, uWall: T.wall, uFwd: T.fwd
+      });
       this.dye.swap();
 
       if (m.active) {
         this.run('deposit', this.dye.write, {
-          uDye: this.dye.read, uPt: pt,
+          uDye: this.dye.read, uPt: pt, uPrev: this.prevPt && this.prevActive ? this.prevPt : pt,
           uRf2: m.rf * m.rf, uWhite: m.white, uCut: m.cutAmt, uRcut2: m.rcut * m.rcut, uFoamRate: Math.min(1, m.foamRate * dt),
-          uRc2: m.rc * m.rc, uCremaT: m.cremaT, uCremaRate: Math.min(1, m.cremaRate * dt)
+          uRc2: m.rc * m.rc, uCremaT: m.cremaT, uCremaRate: Math.min(1, m.cremaRate * dt), uH: m.h
         });
         this.dye.swap();
         this.fill = Math.min(1, this.fill + m.q * dt * FILL_RATE / 60);
       }
+      this.prevPt = pt; this.prevActive = m.active;
     }
 
     // L — геометрия чашки (CSS-пиксели), stream — точка струи
@@ -337,7 +379,7 @@
       this.run('display', null, {
         uDye: this.dye.read, uRes: [this.canvas.width, H],
         uCenter: [L.cx * dpr, H - L.cy * dpr], uRad: L.liquid * dpr,
-        uStream: st, uStreamOn: pouring ? 1 : 0
+        uStream: st, uStreamOn: pouring ? 1 : 0, uLine: T.line
       });
     }
   }
@@ -608,10 +650,12 @@
 
   /* ---------------- ОКНО СИМУЛЯТОРА ---------------- */
   const HINTS = {
-    start: 'Finger auf die Tasse legen und halten – die Milch fließt. Erst <b>hoch</b> eingießen, bis die Tasse halb voll ist.',
-    low: 'Jetzt ist der Krug <b>tief</b>: hin und her wackeln und dabei langsam zu dir ziehen.',
-    pull: 'Zum Schluss mit einem schnellen Strich nach vorne <b>durchziehen</b>.',
+    start: '<b>1/3</b> Finger in die <b>Mitte</b> der Tasse legen und halten – die Milch fließt.',
+    low: '<b>2/3</b> Jetzt ist der Krug <b>tief</b>: Finger einfach halten – er wackelt und wandert von selbst nach unten.',
+    lowManual: '<b>2/3</b> Von <b>oben</b> langsam nach <b>unten</b> ziehen und dabei schnell <b>hin und her</b> wackeln.',
+    pull: '<b>3/3</b> Jetzt mit einem schnellen Strich nach <b>oben</b> durch die Mitte ziehen.',
     full: 'Tasse voll! Speichere dein Kunstwerk oder fang neu an.',
+    done: 'Fertig! Speichere dein Kunstwerk mit <b>Foto</b> oder fang neu an.',
     demo: 'So macht es der Barista: erst hoch, dann tief wackeln, zum Schluss durchziehen.'
   };
 
@@ -641,6 +685,7 @@
           <div class="la-cupstack">
             <canvas class="la-cup"></canvas>
             <canvas class="la-liquid" aria-label="Tasse – zum Gießen gedrückt halten"></canvas>
+            <svg class="la-guide" aria-hidden="true"><defs><marker id="la-arr" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="4" markerHeight="4" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#f5ebdc"/></marker></defs><circle class="la-g-dot" r="0"/><path class="la-g-path" marker-end="url(#la-arr)"/></svg>
           </div>
         </div>
         <div class="la-slider la-flow">
@@ -651,7 +696,7 @@
           <span class="la-sl-label la-flow-val">60%</span>
         </div>
       </div>
-      <div class="la-fill"><div class="la-fillbar"><i></i></div><span class="la-fill-txt">Tasse 30 %</span></div>
+      <div class="la-fill"><button class="la-auto la-assist on" type="button" aria-pressed="true" title="Der Krug wackelt automatisch">Wackel-Hilfe</button><div class="la-fillbar"><i></i></div><span class="la-fill-txt">Tasse 30 %</span></div>
       <p class="la-hint"></p>
       <div class="la-actions">
         <button type="button" data-act="reset"><svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.4-5.7M4 4v4h4"/></svg>Neu</button>
@@ -673,7 +718,7 @@
     const state = {
       root, sim, rend, cpuLiquid, cupCanvas, liqCanvas, gpu: !cpuLiquid,
       pouring: false, pt: null, lastPt: null, vel: { x: 0, y: 0 },
-      flow: 0.6, height: 1, auto: true,
+      flow: 0.6, height: 1, auto: true, assist: true, wig: 0, simPt: null,
       demo: null, running: false, last: 0, hintKey: ''
     };
 
@@ -683,6 +728,11 @@
     function setAuto(on) { state.auto = on; autoBtn.classList.toggle('on', on); autoBtn.setAttribute('aria-pressed', on); }
     state.setAuto = setAuto;
     autoBtn.addEventListener('click', () => setAuto(!state.auto));
+    const assistBtn = root.querySelector('.la-assist');
+    assistBtn.addEventListener('click', () => {
+      state.assist = !state.assist; state.hintKey = '';
+      assistBtn.classList.toggle('on', state.assist); assistBtn.setAttribute('aria-pressed', state.assist);
+    });
     function updateFlowLabel() { root.querySelector('.la-flow-val').textContent = Math.round(state.flow * 100) + '%'; }
     state.updateFlowLabel = updateFlowLabel;
 
@@ -703,7 +753,7 @@
       if (state.demo) return;
       state.pt = ptFromEvent(e);
     });
-    const end = () => { if (!state.demo) state.pouring = false; };
+    const end = (e) => { if (state.demo) return; state.pouring = false; if (e.pointerType !== 'mouse') state.pt = null; }; // палец убрали — кольцо-прицел не оставляем
     liqCanvas.addEventListener('pointerup', end);
     liqCanvas.addEventListener('pointercancel', end);
     liqCanvas.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse' && !state.pouring) state.pt = null; });
@@ -724,6 +774,7 @@
   function resizeCanvas() {
     if (!ui) return;
     ui.heightSl.set(ui.heightSl.value); ui.flowSl.set(ui.flowSl.value);
+    ui.hintKey = ''; // стрелку-подсказку перерисовать под новый размер
     const wrap = ui.root.querySelector('.la-cupwrap');
     const w = wrap.clientWidth, h = wrap.clientHeight;
     const size = Math.max(120, Math.min(w, h / 1.16, 520));
@@ -737,7 +788,8 @@
   }
 
   function reset() {
-    ui.sim.reset();
+    ui.sim.reset(); ui.pulled = false;
+    ui.hc = 0; ui.tc = ui.clock || 0; ui.side = 0; ui.xc = null; ui.wig = 0; ui.helpY = null; ui.pullOff = null;
     if (ui.auto) { ui.height = 1; ui.heightSl.set(1); }
   }
 
@@ -753,23 +805,18 @@
       ui.flow = Math.max(0.15, ui.flowSl.value); // демо могло сбавить поток на протяжке
     }
   }
+  // Демо ведёт «палец» так же, как подсказки просят человека, — остальное делают Auto и Wackel-Hilfe
   function demoStep(k) {
-    const d = ui.demo, t = d.t;
+    const d = ui.demo, f = ui.sim.fill;
     d.t += k / 60;
-    if (t < 2.5) {                         // 1) высоко в центр
-      ui.pouring = true; ui.pt = { x: 0.5 + Math.sin(t * 5) * 0.02, y: 0.46 };
-    } else if (t < 6.1) {                  // 2) низко: покачивания + отход назад
-      const p = (t - 2.5) / 3.6;
-      ui.pouring = true;
-      ui.pt = { x: 0.5 + Math.sin((t - 2.5) * Math.PI * 2 * 4.2) * 0.13 * (1 - 0.55 * p), y: 0.34 + p * 0.4 };
-    } else if (t < 6.55) {                 // 3) протяжка вперёд: питчер выше, струя тоньше
-      const p = (t - 6.1) / 0.45;
-      ui.setAuto(false); ui.height = 0.55; ui.heightSl.set(0.55);
-      ui.flow = 0.35;
-      ui.pouring = true; ui.pt = { x: 0.5, y: 0.76 - p * 0.6 };
-    } else {
-      ui.flow = 0.7;
-      ui.pouring = false; ui.demo = null; ui.setAuto(true);
+    ui.pouring = true;
+    if (f < LOW_AT) ui.pt = { x: 0.5, y: 0.46 };                                  // 1) в центр, высоко
+    else if (f < PULL_AT) ui.pt = { x: 0.5, y: 0.37 + 0.4 * (f - LOW_AT) / (PULL_AT - LOW_AT) }; // 2) вниз
+    else {                                                                        // 3) протяжка вверх
+      if (d.pull == null) d.pull = d.t;
+      const y = 0.78 - (d.t - d.pull) * 1.3;
+      if (y < 0.24) { ui.pouring = false; ui.pt = null; ui.demo = null; ui.pulled = true; }
+      else ui.pt = { x: 0.5, y };
     }
   }
 
@@ -779,37 +826,86 @@
     ui.last = now;
     const k = clamp(dt * 60, 0.5, 2.5); // шаг физики в «кадрах по 1/60 с»
 
-    if (ui.demo) demoStep(k);
-    if (ui.auto) { // автоматическая высота: сначала высоко, после половины — низко
-      const target = ui.sim.fill < 0.5 ? 1 : 0.08;
-      ui.height += (target - ui.height) * Math.min(1, 0.12 * k);
-      ui.heightSl.set(ui.height);
-    }
-    if (ui.pt && ui.lastPt) { // скорость питчера (доля чашки за кадр), сглаженная
-      ui.vel.x = ui.vel.x * 0.6 + (ui.pt.x - ui.lastPt.x) / k * 0.4;
-      ui.vel.y = ui.vel.y * 0.6 + (ui.pt.y - ui.lastPt.y) / k * 0.4;
-    }
-    ui.lastPt = ui.pt ? { ...ui.pt } : null;
-    const sp = Math.hypot(ui.vel.x, ui.vel.y);
-    ui.env = Math.max(sp, (ui.env || 0) * Math.pow(0.97, k));
-    const inside = ui.pt && Math.hypot(ui.pt.x - 0.5, ui.pt.y - 0.5) < RL - 0.01;
-    ui.sim.step({
-      pouring: ui.pouring && inside,
-      x: ui.pt ? ui.pt.x : 0.5, y: ui.pt ? ui.pt.y : 0.5,
-      vx: ui.vel.x, vy: ui.vel.y, env: ui.env, flow: ui.flow, height: ui.height
-    }, k);
-
+    step(k);
     render();
     updateStatus();
     requestAnimationFrame(tick);
+  }
+
+  // Фазы розетты по наполнению чашки (для авто-режима, подсказок и стрелок)
+  const LOW_AT = 0.5, PULL_AT = 0.86;
+  function step(k) {
+    const f = ui.sim.fill;
+    if (ui.demo) demoStep(k);
+    const help = ui.assist || !!ui.demo;
+    if (ui.auto) { // автоматическая высота: сначала высоко, после половины — низко, в конце — приподнять для протяжки
+      const target = f < LOW_AT ? 1 : f >= PULL_AT ? 0.55 : 0.08;
+      ui.height += (target - ui.height) * Math.min(1, 0.12 * k);
+      ui.heightSl.set(ui.height);
+    }
+    // Wackel-Hilfe: пока питчер низко, он сам качается вокруг пальца — человеку остаётся вести палец вниз
+    // Помощь держит ёлочку ровной: питчер идёт по оси чашки и отходит назад не быстрее нужного
+    let pt = ui.pt;
+    if (pt && help && f >= LOW_AT) {
+      const ax = 0.5 + clamp(pt.x - 0.5, -0.03, 0.03);
+      let y = pt.y;
+      if (f < PULL_AT) { // сам отходит от дальнего края к ручке; палец лишь чуть сдвигает
+        const yA = 0.37 + 0.4 * (f - LOW_AT) / (PULL_AT - LOW_AT);
+        const target = yA + clamp(y - yA, -0.05, 0.05);
+        const prev = ui.helpY == null ? clamp(pt.y, 0.3, 0.76) : ui.helpY;
+        y = prev + clamp(target - prev, -0.004 * k, 0.004 * k);
+        ui.helpY = y; ui.pullOff = null;
+      } else if (ui.helpY != null) { // протяжка начинается оттуда, где стоит питчер, а не где палец
+        if (ui.pullOff == null) ui.pullOff = y;              // где палец начал росчерк
+        y = ui.helpY + (y - ui.pullOff) * 1.8;               // короткого движения пальца хватает на весь ствол
+      }
+      pt = { x: ax, y };
+    } else if (f < LOW_AT || !help) { ui.helpY = null; ui.pullOff = null; }
+    else if (!ui.pouring) ui.pullOff = null; // палец подняли — новый росчерк снова от питчера
+    if (pt && help && ui.pouring && ui.height < 0.5 && f < PULL_AT) {
+      ui.wigAmp = Math.min(1, (ui.wigAmp || 0) + 0.05 * k);
+      ui.wig += k / 60 * Math.PI * 2 * T.wigHz;
+      const p = clamp((f - LOW_AT) / (PULL_AT - LOW_AT), 0, 1);
+      pt = { x: pt.x + Math.sin(ui.wig) * T.wigAmp * (1 - 0.5 * p) * ui.wigAmp, y: pt.y };
+    } else ui.wigAmp = 0;
+    ui.simPt = pt;
+    // на протяжке в авто-режиме струя тоньше
+    const flow = (ui.auto && f >= PULL_AT) ? Math.min(ui.flow, 0.35) : ui.flow;
+    if (pt && ui.lastPt) { // скорость питчера (доля чашки за кадр), сглаженная
+      ui.vel.x = ui.vel.x * 0.6 + (pt.x - ui.lastPt.x) / k * 0.4;
+      ui.vel.y = ui.vel.y * 0.6 + (pt.y - ui.lastPt.y) / k * 0.4;
+    }
+    ui.lastPt = pt ? { ...pt } : null;
+    if (f >= PULL_AT && ui.pouring && ui.vel.y < -0.008) ui.pulled = true; // протяжка сделана
+    const sp = Math.hypot(ui.vel.x, ui.vel.y);
+    ui.env = Math.max(sp, (ui.env || 0) * Math.pow(0.97, k));
+    // счётчик полувзмахов: +1 каждый раз, когда питчер пересекает середину своего качания
+    ui.clock = (ui.clock || 0) + k / 60;
+    if (pt) {
+      if (ui.xc == null) ui.xc = pt.x;
+      ui.xc += (pt.x - ui.xc) * Math.min(1, 0.04 * k);
+      const off = pt.x - ui.xc;
+      if (Math.abs(off) > 0.008 && Math.sign(off) !== ui.side) {
+        if (ui.side) { ui.hc++; ui.hp = clamp(ui.clock - ui.tc, 0.05, 1); }
+        ui.side = Math.sign(off); ui.tc = ui.clock;
+      }
+    }
+    const h = (ui.hc || 0) + Math.min(0.95, (ui.clock - (ui.tc || 0)) / (ui.hp || 0.12));
+    const inside = pt && Math.hypot(pt.x - 0.5, pt.y - 0.5) < RL - 0.01;
+    ui.sim.step({
+      pouring: ui.pouring && inside,
+      x: pt ? pt.x : 0.5, y: pt ? pt.y : 0.5,
+      vx: ui.vel.x, vy: ui.vel.y, env: ui.env, flow, height: ui.height, h
+    }, k);
   }
 
   function render() {
     const L = ui.rend.layout();
     const pouring = ui.pouring && ui.sim.fill < 1;
     ui.rend.draw(L);
-    if (ui.gpu) ui.sim.render(L, ui.pt, pouring, ui.flow);
-    else ui.cpuLiquid.draw(ui.rend.ctx, L, ui.pt, pouring, ui.flow);
+    const pt = ui.simPt || ui.pt;
+    if (ui.gpu) ui.sim.render(L, pt, pouring, ui.flow);
+    else ui.cpuLiquid.draw(ui.rend.ctx, L, pt, pouring, ui.flow);
   }
 
   function updateStatus() {
@@ -819,16 +915,37 @@
     let key = 'start';
     if (ui.demo) key = 'demo';
     else if (f >= 1) key = 'full';
-    else if (f > 0.85) key = 'pull';
-    else if (ui.height < 0.5) key = 'low';
-    if (key !== ui.hintKey) { ui.hintKey = key; ui.root.querySelector('.la-hint').innerHTML = HINTS[key]; }
+    else if (ui.pulled && !ui.pouring) key = 'done';
+    else if (f >= PULL_AT) key = 'pull';
+    else if (f >= LOW_AT) key = ui.assist ? 'low' : 'lowManual';
+    if (key !== ui.hintKey) { ui.hintKey = key; ui.root.querySelector('.la-hint').innerHTML = HINTS[key]; drawGuide(key); }
+    ui.root.querySelector('.la-guide').classList.toggle('dim', ui.pouring);
+  }
+
+  // Стрелка-подсказка поверх чашки: куда вести палец на текущем шаге
+  function drawGuide(key) {
+    const svg = ui.root.querySelector('.la-guide');
+    const L = ui.rend.layout(), u = L.liquid / RL;        // доля симуляции → css px
+    const X = (x) => (L.cx + (x - 0.5) * u * 2).toFixed(1), Y = (y) => (L.cy + (y - 0.5) * u * 2 - 0).toFixed(1);
+    svg.setAttribute('viewBox', `0 0 ${L.w} ${L.h}`);
+    const dot = svg.querySelector('.la-g-dot'), path = svg.querySelector('.la-g-path');
+    let d = '', dotR = 0, dx = 0.5, dy = 0.46;
+    if (key === 'start') dotR = u * 0.07;
+    else if (key === 'low' || key === 'lowManual') {
+      dx = 0.5; dy = 0.37; dotR = u * 0.045;
+      if (key === 'low') d = `M${X(0.5)} ${Y(0.37)} L${X(0.5)} ${Y(0.76)}`;
+      else { d = `M${X(0.5)} ${Y(0.33)}`; for (let i = 1; i <= 8; i++) d += ` L${X(0.5 + (i % 2 ? 0.09 : -0.09) * (1 - i / 14))} ${Y(0.33 + i * 0.048)}`; }
+    } else if (key === 'pull') { dx = 0.5; dy = 0.8; dotR = u * 0.045; d = `M${X(0.5)} ${Y(0.78)} L${X(0.5)} ${Y(0.27)}`; }
+    dot.setAttribute('cx', X(dx)); dot.setAttribute('cy', Y(dy)); dot.setAttribute('r', dotR.toFixed(1));
+    path.setAttribute('d', d);
+    svg.classList.toggle('hide', !dotR);
   }
 
   /* --- фото на память --- */
   function savePhoto() {
-    const pt = ui.pt; ui.pt = null;
+    const pt = ui.pt, spt = ui.simPt; ui.pt = null; ui.simPt = null;
     render(); // кадр без курсора; WebGL-канвас читаем сразу, в том же такте
-    ui.pt = pt;
+    ui.pt = pt; ui.simPt = spt;
     const W = 1080, H = 1350, cv = ui.cupCanvas;
     const out = document.createElement('canvas'); out.width = W; out.height = H;
     const c = out.getContext('2d');
@@ -996,5 +1113,5 @@
   // ссылка вида mamassus.de/#latte-art сразу открывает симулятор
   if (location.hash === '#latte-art') window.addEventListener('load', () => setTimeout(() => open(), 600));
 
-  window.LatteArt = { open, close, onFrame, holdCoffee, _ui: () => ui, _T: T };
+  window.LatteArt = { open, close, onFrame, holdCoffee, _ui: () => ui, _T: T, _step: (k) => step(k), _render: () => render() };
 })();

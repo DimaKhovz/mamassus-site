@@ -166,6 +166,14 @@ html.la-lock .la-pitcher { visibility: hidden; }
 .la-cupstack { position: relative; }
 .la-cup { display: block; }
 .la-liquid { position: absolute; left: 0; top: 0; display: block; touch-action: none; cursor: crosshair; }
+.la-guide { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; transition: opacity .4s; }
+.la-guide.hide { opacity: 0; }
+.la-guide.dim { opacity: .35; }
+.la-g-dot { fill: rgba(245, 235, 220, .18); stroke: #f5ebdc; stroke-width: 2; animation: la-g-pulse 1.4s ease-in-out infinite; transform-box: fill-box; transform-origin: center; }
+.la-g-path { fill: none; stroke: #f5ebdc; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 7 7; opacity: .85; animation: la-g-dash 1s linear infinite; }
+@keyframes la-g-pulse { 50% { transform: scale(1.25); opacity: .6; } }
+@keyframes la-g-dash { to { stroke-dashoffset: -14; } }
+@media (prefers-reduced-motion: reduce) { .la-g-dot, .la-g-path { animation: none; } }
 
 /* вертикальные ползунки */
 .la-slider {
@@ -227,6 +235,7 @@ html.la-lock .la-pitcher { visibility: hidden; }
   cursor: pointer;
 }
 .la-auto.on { background: #c88a4a; border-color: #c88a4a; color: #2b1d15; }
+.la-fill .la-assist { margin-top: 0; flex: none; }
 
 /* наполнение и подсказка */
 .la-fill {
