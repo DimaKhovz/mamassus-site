@@ -142,6 +142,43 @@ html.la-lock .la-pitcher { visibility: hidden; }
   cursor: pointer;
 }
 .la-close:hover { background: rgba(245, 235, 220, .16); }
+.la-help {
+  width: 36px; height: 36px; margin-left: auto; margin-right: 10px;
+  border-radius: 50%;
+  border: 1px solid rgba(245, 235, 220, .25);
+  background: transparent;
+  color: #e7c497; font-size: 18px; font-weight: 600; line-height: 1;
+  cursor: pointer;
+}
+.la-help:hover { background: rgba(245, 235, 220, .12); }
+
+/* вступление: «призрачный палец» */
+.la-intro { position: absolute; inset: 0; z-index: 3; }
+.la-intro[hidden] { display: none; }
+.la-intro-svg { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none; }
+.la-i-trail { fill: none; stroke: rgba(245, 235, 220, .75); stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; }
+.la-i-finger { fill: rgba(245, 235, 220, .35); stroke: #fff; stroke-width: 2.5; transition: opacity .2s; }
+.la-i-finger.up { opacity: .35; }
+.la-intro::before { content: ''; position: absolute; inset: 0; border-radius: 50%; background: rgba(30, 18, 10, .35); pointer-events: none; }
+.la-intro-card {
+  position: absolute; left: 50%; bottom: -6px; transform: translateX(-50%);
+  width: min(92%, 340px);
+  padding: 10px 14px 12px;
+  border-radius: 16px;
+  background: rgba(36, 23, 15, .92);
+  border: 1px solid rgba(245, 235, 220, .18);
+  text-align: center; color: #f5ebdc;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .35);
+}
+.la-intro-step { margin: 0 0 8px; font-size: 15px; line-height: 1.35; min-height: 2.7em; }
+.la-intro-step b { color: #e7c497; }
+.la-intro-go {
+  padding: 9px 18px; border-radius: 22px; border: 0;
+  background: #e7c497; color: #2b1d15; font-weight: 600; font-size: 15px; cursor: pointer;
+}
+.la-g-ghost { fill: #fff; opacity: .85; }
+.la-hint.warn { color: #ffd59a; }
+.la-hint.warn b { color: #ffcf8a; }
 
 .la-main {
   flex: 1 1 auto;

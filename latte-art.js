@@ -652,7 +652,8 @@
   /* ---------------- ОКНО СИМУЛЯТОРА ---------------- */
   const HINTS = {
     start: '<b>1/3</b> Finger in die <b>Mitte</b> der Tasse legen und halten – die Milch fließt.',
-    low: '<b>2/3</b> Jetzt ist der Krug <b>tief</b>: Finger einfach halten – er wackelt und wandert von selbst nach unten.',
+    low: '<b>2/3</b> Jetzt <b>links-rechts</b> wackeln – gleichmäßig, mittig – und dabei langsam nach <b>unten</b> ziehen.',
+    wait: '<b>2/3</b> Die Milch wartet: wackle mit dem Finger <b>links-rechts</b>!',
     lowManual: '<b>2/3</b> Von <b>oben</b> langsam nach <b>unten</b> ziehen und dabei schnell <b>hin und her</b> wackeln.',
     pull: '<b>3/3</b> Jetzt mit einem schnellen Strich nach <b>oben</b> durch die Mitte ziehen.',
     full: 'Tasse voll! Speichere dein Kunstwerk oder fang neu an.',
@@ -671,6 +672,7 @@
     root.innerHTML = `
       <div class="la-top">
         <div class="la-title">Latte Art<span>Gieß dein eigenes Herz</span></div>
+        <button class="la-help" type="button" aria-label="So geht's">?</button>
         <button class="la-close" type="button" aria-label="Schließen">×</button>
       </div>
       <div class="la-main">
@@ -686,7 +688,14 @@
           <div class="la-cupstack">
             <canvas class="la-cup"></canvas>
             <canvas class="la-liquid" aria-label="Tasse – zum Gießen gedrückt halten"></canvas>
-            <svg class="la-guide" aria-hidden="true"><defs><marker id="la-arr" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="4" markerHeight="4" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#f5ebdc"/></marker></defs><circle class="la-g-dot" r="0"/><path class="la-g-path" marker-end="url(#la-arr)"/></svg>
+            <svg class="la-guide" aria-hidden="true"><defs><marker id="la-arr" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="4" markerHeight="4" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#f5ebdc"/></marker></defs><circle class="la-g-dot" r="0"/><path class="la-g-path" marker-end="url(#la-arr)"/><circle class="la-g-ghost" r="0"><animateMotion dur="2.6s" repeatCount="indefinite" path="M0 0" calcMode="linear"/></circle></svg>
+            <div class="la-intro" hidden>
+              <svg class="la-intro-svg" aria-hidden="true"><path class="la-i-trail"/><circle class="la-i-finger" r="0"/></svg>
+              <div class="la-intro-card">
+                <p class="la-intro-step"></p>
+                <button type="button" class="la-intro-go">Verstanden – los!</button>
+              </div>
+            </div>
           </div>
         </div>
         <div class="la-slider la-flow">
@@ -760,6 +769,8 @@
     liqCanvas.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse' && !state.pouring) state.pt = null; });
 
     root.querySelector('.la-close').addEventListener('click', close);
+    root.querySelector('.la-help').addEventListener('click', () => { stopDemo(); showIntro(); });
+    root.querySelector('.la-intro-go').addEventListener('click', hideIntro);
     root.querySelector('[data-act="reset"]').addEventListener('click', () => { stopDemo(); reset(); });
     root.querySelector('[data-act="demo"]').addEventListener('click', () => { reset(); startDemo(); });
     root.querySelector('[data-act="photo"]').addEventListener('click', savePhoto);
@@ -775,7 +786,7 @@
   function resizeCanvas() {
     if (!ui) return;
     ui.heightSl.set(ui.heightSl.value); ui.flowSl.set(ui.flowSl.value);
-    ui.hintKey = ''; // стрелку-подсказку перерисовать под новый размер
+    ui.hintKey = ''; ui.guideKey = ''; // стрелку-подсказку перерисовать под новый размер
     const wrap = ui.root.querySelector('.la-cupwrap');
     const w = wrap.clientWidth, h = wrap.clientHeight;
     const size = Math.max(120, Math.min(w, h / 1.16, 520));
@@ -790,7 +801,7 @@
 
   function reset() {
     ui.sim.reset(); ui.pulled = false;
-    ui.hc = 0; ui.tc = ui.clock || 0; ui.side = 0; ui.xc = null; ui.wig = 0; ui.helpY = null; ui.pullOff = null; ui.hLast = 0; ui.wasWig = false;
+    ui.hc = 0; ui.tc = ui.clock || 0; ui.side = 0; ui.xc = null; ui.helpY = null; ui.helpX = null; ui.pullOff = null; ui.wigAct = 0; ui.fxc = null;
     if (ui.auto) { ui.height = 1; ui.heightSl.set(1); }
   }
 
@@ -812,7 +823,11 @@
     d.t += k / 60;
     ui.pouring = true;
     if (f < LOW_AT) ui.pt = { x: 0.5, y: 0.46 };                                  // 1) в центр, высоко
-    else if (f < PULL_AT) ui.pt = { x: 0.5, y: 0.37 + 0.4 * (f - LOW_AT) / (PULL_AT - LOW_AT) }; // 2) вниз
+    else if (f < PULL_AT) {                                                       // 2) влево-вправо и вниз
+      if (d.low == null) d.low = d.t;
+      const p = (f - LOW_AT) / (PULL_AT - LOW_AT);
+      ui.pt = { x: 0.5 + Math.sin((d.t - d.low) * Math.PI * 2 * T.wigHz) * 0.08, y: 0.37 + 0.4 * p };
+    }
     else {                                                                        // 3) протяжка вверх
       if (d.pull == null) d.pull = d.t;
       const y = 0.78 - (d.t - d.pull) * 1.3;
@@ -845,31 +860,47 @@
       ui.height += (target - ui.height) * Math.min(1, 0.12 * k);
       ui.heightSl.set(ui.height);
     }
-    // Wackel-Hilfe: пока питчер низко, он сам качается вокруг пальца — человеку остаётся вести палец вниз
-    // Помощь держит ёлочку ровной: питчер идёт по оси чашки и отходит назад не быстрее нужного
+    // Качание пальцем: оцениваем, качает ли человек влево-вправо, и с каким размахом
+    const fp = ui.pt;
+    if (fp) {
+      if (ui.fxc == null) { ui.fxc = fp.x; ui.famp = 0; }
+      ui.fxc += (fp.x - ui.fxc) * Math.min(1, 0.06 * k);
+      const off = fp.x - ui.fxc;
+      ui.famp += (Math.abs(off) - ui.famp) * Math.min(1, 0.08 * k);
+      if (Math.abs(off) > 0.012 && Math.sign(off) !== ui.fside) { ui.fside = Math.sign(off); ui.fcross = ui.clock || 0; }
+      ui.foff = off;
+    } else { ui.fxc = null; ui.fside = 0; ui.foff = 0; }
+    const wiggling = !!fp && ui.famp > 0.01 && (ui.clock || 0) - (ui.fcross || -9) < 0.45;
+    ui.wigAct = clamp((ui.wigAct || 0) + (wiggling ? 0.12 : -0.08) * k, 0, 1);
+    ui.wiggling = wiggling;
+
+    // Wackel-Hilfe лишь сглаживает дрожание пальца и плавно ведёт питчер вниз.
+    // Центровку, размах, частоту качания и росчерк человек делает сам — как в жизни:
+    // криво, мелко, медленно или без отхода назад — и ёлочка не получится.
     let pt = ui.pt;
+    const lowPhase = f >= LOW_AT && f < PULL_AT;
     if (pt && help && f >= LOW_AT) {
-      const ax = f < PULL_AT ? 0.5 : 0.5 + clamp(pt.x - 0.5, -0.03, 0.03); // при качании — строго по оси
-      let y = pt.y;
-      if (f < PULL_AT) { // сам отходит от дальнего края к ручке; палец лишь чуть сдвигает
-        const yA = 0.37 + 0.4 * (f - LOW_AT) / (PULL_AT - LOW_AT);
-        const target = yA + clamp(y - yA, -0.05, 0.05);
-        const prev = ui.helpY == null ? clamp(pt.y, 0.3, 0.76) : ui.helpY;
-        y = prev + clamp(target - prev, -0.004 * k, 0.004 * k);
+      let x, y = pt.y;
+      if (lowPhase) {
+        const tx = pt.x;
+        x = ui.helpX == null ? tx : ui.helpX + (tx - ui.helpX) * Math.min(1, 0.6 * k);
+        ui.helpX = x;
+        const prev = ui.helpY == null ? clamp(y, 0.3, 0.8) : ui.helpY;
+        y = prev + clamp(clamp(y, 0.3, 0.8) - prev, -0.006 * k, 0.006 * k); // палец ведёт вниз, без рывков
         ui.helpY = y; ui.pullOff = null;
-      } else if (ui.helpY != null) { // протяжка начинается оттуда, где стоит питчер, а не где палец
-        if (ui.pullOff == null) ui.pullOff = y;              // где палец начал росчерк
-        y = ui.helpY + (y - ui.pullOff) * 1.8;               // короткого движения пальца хватает на весь ствол
+      } else {
+        x = pt.x;
+        if (ui.helpY != null) { // протяжка начинается оттуда, где стоит питчер, а не где палец
+          if (ui.pullOff == null) ui.pullOff = y;              // где палец начал росчерк
+          y = ui.helpY + (y - ui.pullOff) * 1.3;               // росчерк должен быть настоящим, лишь чуть усилен
+        }
       }
-      pt = { x: ax, y };
-    } else if (f < LOW_AT || !help) { ui.helpY = null; ui.pullOff = null; }
+      pt = { x, y };
+    } else if (f < LOW_AT || !help) { ui.helpY = null; ui.helpX = null; ui.pullOff = null; }
     else if (!ui.pouring) ui.pullOff = null; // палец подняли — новый росчерк снова от питчера
-    if (pt && help && ui.pouring && ui.height < 0.5 && f < PULL_AT) {
-      ui.wigAmp = Math.min(1, (ui.wigAmp || 0) + 0.05 * k);
-      ui.wig += k / 60 * Math.PI * 2 * T.wigHz;
-      const p = clamp((f - LOW_AT) / (PULL_AT - LOW_AT), 0, 1);
-      pt = { x: pt.x + Math.sin(ui.wig) * T.wigAmp * (1 - 0.5 * p) * ui.wigAmp, y: pt.y };
-    } else ui.wigAmp = 0;
+    // с помощью молоко в низкой фазе льётся, только пока человек качает пальцем
+    const gate = !(help && lowPhase) || ui.wigAct > 0.3;
+    ui.waiting = help && lowPhase && ui.pouring && !gate;
     ui.simPt = pt;
     // на протяжке в авто-режиме струя тоньше
     const flow = (ui.auto && f >= PULL_AT) ? Math.min(ui.flow, 0.35) : ui.flow;
@@ -892,19 +923,11 @@
         ui.side = Math.sign(off); ui.tc = ui.clock;
       }
     }
-    // при Wackel-Hilfe фаза известна точно; иначе — оценка по пересечениям середины
-    let h;
-    if (ui.wigAmp > 0) {
-      if (!ui.wasWig) { ui.wigBase = Math.ceil(ui.hLast || 0) + 1 - Math.floor(ui.wig / Math.PI); ui.wasWig = true; }
-      h = ui.wigBase + ui.wig / Math.PI;
-    } else {
-      if (ui.wasWig) { ui.hc = Math.ceil(ui.hLast) + 1; ui.tc = ui.clock; ui.side = 0; ui.wasWig = false; }
-      h = (ui.hc || 0) + Math.min(0.95, (ui.clock - (ui.tc || 0)) / (ui.hp || 0.12));
-    }
+    const h = (ui.hc || 0) + Math.min(0.95, (ui.clock - (ui.tc || 0)) / (ui.hp || 0.12));
     ui.hLast = h;
     const inside = pt && Math.hypot(pt.x - 0.5, pt.y - 0.5) < RL - 0.01;
     ui.sim.step({
-      pouring: ui.pouring && inside,
+      pouring: ui.pouring && inside && gate,
       x: pt ? pt.x : 0.5, y: pt ? pt.y : 0.5,
       vx: ui.vel.x, vy: ui.vel.y, env: ui.env, flow, height: ui.height, h
     }, k);
@@ -912,7 +935,7 @@
 
   function render() {
     const L = ui.rend.layout();
-    const pouring = ui.pouring && ui.sim.fill < 1;
+    const pouring = ui.pouring && ui.sim.fill < 1 && !ui.waiting; // ждём качания — струи нет
     ui.rend.draw(L);
     const pt = ui.simPt || ui.pt;
     if (ui.gpu) ui.sim.render(L, pt, pouring, ui.flow);
@@ -928,9 +951,55 @@
     else if (f >= 1) key = 'full';
     else if (ui.pulled && !ui.pouring) key = 'done';
     else if (f >= PULL_AT) key = 'pull';
-    else if (f >= LOW_AT) key = ui.assist ? 'low' : 'lowManual';
-    if (key !== ui.hintKey) { ui.hintKey = key; ui.root.querySelector('.la-hint').innerHTML = HINTS[key]; drawGuide(key); }
+    else if (f >= LOW_AT) key = ui.waiting ? 'wait' : ui.assist ? 'low' : 'lowManual';
+    if (key !== ui.hintKey) {
+      ui.hintKey = key; ui.root.querySelector('.la-hint').innerHTML = HINTS[key];
+      ui.root.querySelector('.la-hint').classList.toggle('warn', key === 'wait');
+      const gk = key === 'wait' ? 'low' : key;
+      if (gk !== ui.guideKey) { ui.guideKey = gk; drawGuide(gk); }
+    }
     ui.root.querySelector('.la-guide').classList.toggle('dim', ui.pouring);
+  }
+
+  /* --- вступление: «призрачный палец» показывает движение ёлочки --- */
+  const INTRO = [ // [до секунды, подпись]
+    [1.9, '<b>1</b> Finger in die <b>Mitte</b> legen und halten'],
+    [5.3, '<b>2</b> <b>Links-rechts</b> wackeln und langsam nach <b>unten</b>'],
+    [7.4, '<b>3</b> Schnell nach <b>oben</b> durchziehen']
+  ];
+  function introPos(t) { // положение пальца (доли чашки) и «прижат» ли он
+    if (t < 1.6) return { x: 0.5, y: 0.46, down: true };
+    if (t < 1.9) { const p = (t - 1.6) / 0.3; return { x: 0.5, y: 0.46 - 0.09 * p, down: true }; }
+    if (t < 5.1) { const p = (t - 1.9) / 3.2; return { x: 0.5 + Math.sin((t - 1.9) * Math.PI * 2 * 2.5) * 0.1 * (1 - 0.35 * p), y: 0.37 + 0.4 * p, down: true }; }
+    if (t < 5.6) return { x: 0.5, y: 0.78, down: false };
+    if (t < 6.3) { const p = (t - 5.6) / 0.7; return { x: 0.5, y: 0.78 - 0.5 * p * (2 - p), down: true }; }
+    return { x: 0.5, y: 0.28, down: false };
+  }
+  function showIntro() {
+    const el = ui.root.querySelector('.la-intro');
+    el.hidden = false; ui.intro = { t0: performance.now(), trail: [], step: -1 };
+    requestAnimationFrame(introFrame);
+  }
+  function hideIntro() {
+    ui.root.querySelector('.la-intro').hidden = true; ui.intro = null;
+    try { localStorage.setItem('la-intro-seen', '1'); } catch (e) {}
+  }
+  function introFrame(now) {
+    if (!ui || !ui.intro || !ui.running) return;
+    const I = ui.intro, t = ((now - I.t0) / 1000) % 7.6;
+    const svg = ui.root.querySelector('.la-intro-svg');
+    const L = ui.rend.layout(), u = L.liquid / RL;
+    svg.setAttribute('viewBox', `0 0 ${L.w} ${L.h}`);
+    const P = introPos(t), X = L.cx + (P.x - 0.5) * u * 2, Y = L.cy + (P.y - 0.5) * u * 2;
+    const step = INTRO.findIndex((s) => t < s[0]);
+    if (step !== I.step) { I.step = step; I.trail = []; ui.root.querySelector('.la-intro-step').innerHTML = INTRO[Math.max(0, step)][1]; }
+    if (P.down) I.trail.push(X.toFixed(1) + ' ' + Y.toFixed(1));
+    svg.querySelector('.la-i-trail').setAttribute('d', I.trail.length ? 'M' + I.trail.join(' L') : '');
+    const fg = svg.querySelector('.la-i-finger');
+    fg.setAttribute('cx', X.toFixed(1)); fg.setAttribute('cy', Y.toFixed(1));
+    fg.setAttribute('r', (u * (P.down ? 0.06 : 0.045)).toFixed(1));
+    fg.classList.toggle('up', !P.down);
+    requestAnimationFrame(introFrame);
   }
 
   // Стрелка-подсказка поверх чашки: куда вести палец на текущем шаге
@@ -942,13 +1011,17 @@
     const dot = svg.querySelector('.la-g-dot'), path = svg.querySelector('.la-g-path');
     let d = '', dotR = 0, dx = 0.5, dy = 0.46;
     if (key === 'start') dotR = u * 0.07;
-    else if (key === 'low' || key === 'lowManual') {
+    else if (key === 'low' || key === 'lowManual' || key === 'wait') {
       dx = 0.5; dy = 0.37; dotR = u * 0.045;
-      if (key === 'low') d = `M${X(0.5)} ${Y(0.37)} L${X(0.5)} ${Y(0.76)}`;
-      else { d = `M${X(0.5)} ${Y(0.33)}`; for (let i = 1; i <= 8; i++) d += ` L${X(0.5 + (i % 2 ? 0.09 : -0.09) * (1 - i / 14))} ${Y(0.33 + i * 0.048)}`; }
+      d = `M${X(0.5)} ${Y(0.37)}`; // ёлочкой: влево-вправо и вниз
+      for (let i = 1; i <= 8; i++) d += ` L${X(0.5 + (i % 2 ? 0.09 : -0.09) * (1 - i / 16))} ${Y(0.37 + i * 0.05)}`;
     } else if (key === 'pull') { dx = 0.5; dy = 0.8; dotR = u * 0.045; d = `M${X(0.5)} ${Y(0.78)} L${X(0.5)} ${Y(0.27)}`; }
     dot.setAttribute('cx', X(dx)); dot.setAttribute('cy', Y(dy)); dot.setAttribute('r', dotR.toFixed(1));
     path.setAttribute('d', d);
+    // «призрачный палец» бежит по стрелке и показывает движение
+    const ghost = svg.querySelector('.la-g-ghost'), mo = ghost.querySelector('animateMotion');
+    ghost.setAttribute('r', d ? (u * 0.035).toFixed(1) : 0);
+    if (d) { mo.setAttribute('path', d); mo.setAttribute('dur', key === 'pull' ? '1.2s' : '2.6s'); try { mo.beginElement(); } catch (e) {} }
     svg.classList.toggle('hide', !dotR);
   }
 
@@ -998,9 +1071,11 @@
     ui.root.classList.add('open');
     document.documentElement.classList.add('la-lock');
     resizeCanvas();
-    reset(); ui.hintKey = '';
+    reset(); ui.hintKey = ''; ui.guideKey = '';
     ui.running = true; ui.last = performance.now();
     requestAnimationFrame(tick);
+    let seen = false; try { seen = localStorage.getItem('la-intro-seen') === '1'; } catch (e) {}
+    if (!seen && !location.hash.includes('nointro')) showIntro();
     setTimeout(() => ui.root.querySelector('.la-close').focus({ preventScroll: true }), 50);
   }
   function close() {
