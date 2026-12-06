@@ -34,9 +34,9 @@
   const T = {
     A: 1.8, rs: 0.022, push: 0.25, forward: 0.0015, pushAmt: 0.5, rp: 0.045,
     foamRate: 1.2, rf: 0.014,
-    cutTurn: 0, cutLo: 0.85, cutHi: 0.98, cutMin: 0.004, rcut: 0.007, cutRate: 0, pullRate: 3, line: 2.4,
+    cutTurn: 0, cutLo: 0.85, cutHi: 0.98, cutMin: 0.004, rcut: 0.008, cutRate: 0, pullRate: 5, line: 2.4, gap: 0.22,
     cremaT: 0.35, cremaRate: 0.08, rc: 0.05,
-    Q: 0.0003, eps: 0.012, wall: 0.8, Ahigh: 0, fwd: 0.9, wigHz: 3.4, wigAmp: 0.10, damp: 0.9
+    Q: 0.0012, eps: 0.012, wall: 0.8, Ahigh: 0, fwd: 0.9, wigHz: 3.2, wigAmp: 0.11, damp: 0.9
   };
   function pourModel(inp, fill) {
     const active = inp.pouring && fill < 1;
@@ -163,7 +163,7 @@
       }`,
     display: HEAD + `
       uniform sampler2D uDye; uniform vec2 uRes, uCenter; uniform float uRad;
-      uniform vec3 uStream; uniform float uStreamOn, uLine;
+      uniform vec3 uStream; uniform float uStreamOn, uLine, uGap;
       const float RL = ${RL.toFixed(3)};
       // разность фаз относительно a0, в (-π, π]
       float ang(vec2 v, float a0) { float a = atan(v.y, v.x) - a0; return a - 6.2831853 * floor((a + 3.1415927) / 6.2831853); }
@@ -190,8 +190,9 @@
         float g = 0.5 * length(vec2(ax, ay)) * K + 1e-5;        // изменение «номера взмаха» на тексель
         float hv = a0 * K;
         float dist = abs(fract(hv + 0.5) - 0.5) / g;            // в текселях до ближайшей линии
-        float lineW = uLine * smoothstep(0.3, 0.1, g);          // где линии слишком густые — не рисуем
-        float ln = (1.0 - smoothstep(lineW * 0.5, lineW * 0.5 + 1.0, dist)) * smoothstep(0.01, 0.05, length(d.ba));
+        // ширина коричневой прорези — доля шага между листиками (uGap), но не тоньше uLine текселей
+        float hw = max(uGap * 0.5 / g, uLine * 0.5) * smoothstep(0.3, 0.1, g); // где линии слишком густые — не рисуем
+        float ln = (1.0 - smoothstep(hw, hw + 1.0, dist)) * smoothstep(0.01, 0.05, length(d.ba));
         f *= 1.0 - ln;
         float n = noise(suv * 34.0) * 0.6 + noise(suv * 90.0) * 0.4 - 0.5;
         // крема: от светлой (молочной) к тёмной, пятнистая, темнее у стенок
@@ -379,7 +380,7 @@
       this.run('display', null, {
         uDye: this.dye.read, uRes: [this.canvas.width, H],
         uCenter: [L.cx * dpr, H - L.cy * dpr], uRad: L.liquid * dpr,
-        uStream: st, uStreamOn: pouring ? 1 : 0, uLine: T.line
+        uStream: st, uStreamOn: pouring ? 1 : 0, uLine: T.line, uGap: T.gap
       });
     }
   }
@@ -789,7 +790,7 @@
 
   function reset() {
     ui.sim.reset(); ui.pulled = false;
-    ui.hc = 0; ui.tc = ui.clock || 0; ui.side = 0; ui.xc = null; ui.wig = 0; ui.helpY = null; ui.pullOff = null;
+    ui.hc = 0; ui.tc = ui.clock || 0; ui.side = 0; ui.xc = null; ui.wig = 0; ui.helpY = null; ui.pullOff = null; ui.hLast = 0; ui.wasWig = false;
     if (ui.auto) { ui.height = 1; ui.heightSl.set(1); }
   }
 
@@ -833,7 +834,8 @@
   }
 
   // Фазы розетты по наполнению чашки (для авто-режима, подсказок и стрелок)
-  const LOW_AT = 0.5, PULL_AT = 0.86;
+  // короткая низкая фаза (~3 с), как у бариста: дольше — пена упирается в стенку и листики сливаются
+  let LOW_AT = 0.62, PULL_AT = 0.86;
   function step(k) {
     const f = ui.sim.fill;
     if (ui.demo) demoStep(k);
@@ -847,7 +849,7 @@
     // Помощь держит ёлочку ровной: питчер идёт по оси чашки и отходит назад не быстрее нужного
     let pt = ui.pt;
     if (pt && help && f >= LOW_AT) {
-      const ax = 0.5 + clamp(pt.x - 0.5, -0.03, 0.03);
+      const ax = f < PULL_AT ? 0.5 : 0.5 + clamp(pt.x - 0.5, -0.03, 0.03); // при качании — строго по оси
       let y = pt.y;
       if (f < PULL_AT) { // сам отходит от дальнего края к ручке; палец лишь чуть сдвигает
         const yA = 0.37 + 0.4 * (f - LOW_AT) / (PULL_AT - LOW_AT);
@@ -885,12 +887,21 @@
       if (ui.xc == null) ui.xc = pt.x;
       ui.xc += (pt.x - ui.xc) * Math.min(1, 0.04 * k);
       const off = pt.x - ui.xc;
-      if (Math.abs(off) > 0.008 && Math.sign(off) !== ui.side) {
+      if (Math.abs(off) > 0.025 && Math.sign(off) !== ui.side) {
         if (ui.side) { ui.hc++; ui.hp = clamp(ui.clock - ui.tc, 0.05, 1); }
         ui.side = Math.sign(off); ui.tc = ui.clock;
       }
     }
-    const h = (ui.hc || 0) + Math.min(0.95, (ui.clock - (ui.tc || 0)) / (ui.hp || 0.12));
+    // при Wackel-Hilfe фаза известна точно; иначе — оценка по пересечениям середины
+    let h;
+    if (ui.wigAmp > 0) {
+      if (!ui.wasWig) { ui.wigBase = Math.ceil(ui.hLast || 0) + 1 - Math.floor(ui.wig / Math.PI); ui.wasWig = true; }
+      h = ui.wigBase + ui.wig / Math.PI;
+    } else {
+      if (ui.wasWig) { ui.hc = Math.ceil(ui.hLast) + 1; ui.tc = ui.clock; ui.side = 0; ui.wasWig = false; }
+      h = (ui.hc || 0) + Math.min(0.95, (ui.clock - (ui.tc || 0)) / (ui.hp || 0.12));
+    }
+    ui.hLast = h;
     const inside = pt && Math.hypot(pt.x - 0.5, pt.y - 0.5) < RL - 0.01;
     ui.sim.step({
       pouring: ui.pouring && inside,
@@ -1113,5 +1124,5 @@
   // ссылка вида mamassus.de/#latte-art сразу открывает симулятор
   if (location.hash === '#latte-art') window.addEventListener('load', () => setTimeout(() => open(), 600));
 
-  window.LatteArt = { open, close, onFrame, holdCoffee, _ui: () => ui, _T: T, _step: (k) => step(k), _render: () => render() };
+  window.LatteArt = { open, close, onFrame, holdCoffee, _ui: () => ui, _T: T, _step: (k) => step(k), _render: () => render(), _phase: (a, b) => { LOW_AT = a; PULL_AT = b; } };
 })();
